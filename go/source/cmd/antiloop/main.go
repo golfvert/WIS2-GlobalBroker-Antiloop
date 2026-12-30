@@ -611,7 +611,7 @@ func main() {
 				if elector.IsPrimary() {
 					role = "primary"
 				}
-				log.Printf("[%s] alive: role=%s backlog=%d", cfg.CentreID, role, pipeline.BacklogLen())
+				log.Printf("[%s] alive: role=%s backlog=%d pub=%s", cfg.CentreID, role, pipeline.BacklogLen(), publisher.PrimaryBroker())
 			}
 		}
 	}()
