@@ -36,6 +36,13 @@
 //     dimmed/reddened past ELECTION_FRESH_WINDOW, rather than by hiding
 //     the host.
 //
+//     "..._pub" siblings hold "<unix-ms>|<host:port>", the publish
+//     broker that instance is connected to ("none" if disconnected).
+//     Both roles stay connected, though only the primary publishes.
+//     Trusted only if its timestamp equals "_time":
+//     Node-RED and older Go instances don't write it, so otherwise it
+//     is a leftover from a previous role holder, shown as "-".
+//
 //   - "wis2gb:election:<centre_id>" (HASH) — uuid -> "<ms>|<host>",
 //     refreshed every ELECTION_INTERVAL by every live instance,
 //     opportunistically pruned of stale entries. Used only for the
@@ -87,6 +94,12 @@ type nodeStatus struct {
 	secondaryHost string
 	secondaryTime time.Time
 
+	// primaryPub/secondaryPub are the publish broker each instance is
+	// connected to, "none" if it is disconnected, or "" if unknown (see
+	// package doc comment).
+	primaryPub   string
+	secondaryPub string
+
 	// live/liveKnown come from wis2gb:election:<centre_id> — see
 	// fetchLiveState. liveKnown is false only if that centre's HGETALL
 	// itself failed (a real Redis error, not merely an empty/absent
@@ -100,7 +113,7 @@ func main() {
 	timeout := flag.Duration("timeout", 15*time.Second, "overall Redis operation timeout")
 	noColor := flag.Bool("no-color", os.Getenv("NO_COLOR") != "", "disable ANSI colors")
 	dumpID := flag.String("dump", "", "diagnostic: print the raw wis2gb:election:<centre_id> hash (per-uuid age, TTL) plus every wis2gb:instances field for one centre_id, and exit — redis-cli isn't installed on the waloop hosts, this is the substitute")
-	delID := flag.String("del", "", "remove wis2gb:instances' 4 fields, and wis2gb:election:<centre_id> if present, for one centre_id (e.g. a decommissioned test node stuck showing 0 live) — prints what it would delete and exits WITHOUT deleting unless -yes is also passed")
+	delID := flag.String("del", "", "remove wis2gb:instances' 6 fields, and wis2gb:election:<centre_id> if present, for one centre_id (e.g. a decommissioned test node stuck showing 0 live) — prints what it would delete and exits WITHOUT deleting unless -yes is also passed")
 	yes := flag.Bool("yes", false, "actually perform the -del deletion — without this, -del only shows what it would delete (dry run)")
 	flag.Parse()
 
@@ -247,7 +260,7 @@ func runDump(ctx context.Context, rdb redis.UniversalClient, centreID string) {
 	}
 }
 
-// runDel removes one centre_id's leftover Redis state — the 4
+// runDel removes one centre_id's leftover Redis state — the 6
 // wis2gb:instances fields, and wis2gb:election:<centre_id> if it still
 // exists (it also carries its own 1h EXPIRE — see internal/election —
 // so this just saves waiting). Dry-run unless confirmed: prints
@@ -261,8 +274,8 @@ func runDump(ctx context.Context, rdb redis.UniversalClient, centreID string) {
 // cleanup, hence this manual escape hatch.
 func runDel(ctx context.Context, rdb redis.UniversalClient, centreID string, confirmed bool) {
 	fields := []string{
-		centreID + "_primary", centreID + "_primary_time",
-		centreID + "_secondary", centreID + "_secondary_time",
+		centreID + "_primary", centreID + "_primary_time", centreID + "_primary_pub",
+		centreID + "_secondary", centreID + "_secondary_time", centreID + "_secondary_pub",
 	}
 	instances, err := rdb.HGetAll(ctx, "wis2gb:instances").Result()
 	if err != nil {
@@ -350,6 +363,18 @@ func parseInstances(instances map[string]string) map[string]*nodeStatus {
 			get(id).secondaryHost = val
 		}
 	}
+
+	pub := func(role string) string {
+		ms, broker, ok := strings.Cut(instances[role+"_pub"], "|")
+		if !ok || ms != instances[role+"_time"] {
+			return ""
+		}
+		return broker
+	}
+	for id, n := range nodes {
+		n.primaryPub = pub(id + "_primary")
+		n.secondaryPub = pub(id + "_secondary")
+	}
 	return nodes
 }
 
@@ -404,7 +429,7 @@ const (
 )
 
 func printTable(nodes map[string]*nodeStatus, order []string, freshWindow time.Duration, color bool) {
-	headers := []string{"CENTRE ID", "PRIMARY", "PRIMARY (last updated)", "SECONDARY", "SECONDARY (last updated)", "LIVE"}
+	headers := []string{"CENTRE ID", "PRIMARY", "PRIMARY (last updated)", "PRIMARY PUB BROKER", "SECONDARY", "SECONDARY (last updated)", "SECONDARY PUB BROKER", "LIVE"}
 	rows := make([][]string, 0, len(order))
 	rowColors := make([][]string, 0, len(order)) // parallel color codes, "" = no color
 
@@ -413,6 +438,9 @@ func printTable(nodes map[string]*nodeStatus, order []string, freshWindow time.D
 
 		primaryDisplay, primarySince, primaryColor := roleCell(n.primaryHost, n.primaryTime, freshWindow, colGreen)
 		secondaryDisplay, secondarySince, secondaryColor := roleCell(n.secondaryHost, n.secondaryTime, freshWindow, colCyan)
+
+		primaryPub, primaryPubColor := pubCell(n.primaryPub, n.primaryTime, freshWindow, colGreen)
+		secondaryPub, secondaryPubColor := pubCell(n.secondaryPub, n.secondaryTime, freshWindow, colCyan)
 
 		live := "?"
 		liveColor := colDim
@@ -428,8 +456,8 @@ func printTable(nodes map[string]*nodeStatus, order []string, freshWindow time.D
 			}
 		}
 
-		rows = append(rows, []string{id, primaryDisplay, primarySince, secondaryDisplay, secondarySince, live})
-		rowColors = append(rowColors, []string{"", primaryColor, colDim, secondaryColor, colDim, liveColor})
+		rows = append(rows, []string{id, primaryDisplay, primarySince, primaryPub, secondaryDisplay, secondarySince, secondaryPub, live})
+		rowColors = append(rowColors, []string{"", primaryColor, colDim, primaryPubColor, secondaryColor, colDim, secondaryPubColor, liveColor})
 	}
 
 	widths := make([]int, len(headers))
@@ -520,6 +548,20 @@ func roleCell(host string, t time.Time, freshWindow time.Duration, freshColor st
 		return host, since, freshColor
 	}
 	return host, since, colDim
+}
+
+// pubCell renders one instance's publish broker: red if it reports
+// being disconnected, dimmed if unknown or if the instance is stale.
+func pubCell(broker string, t time.Time, freshWindow time.Duration, freshColor string) (display, color string) {
+	switch {
+	case broker == "":
+		return "-", colDim
+	case time.Since(t) > freshWindow:
+		return broker, colDim
+	case broker == "none":
+		return "none", colRed
+	}
+	return broker, freshColor
 }
 
 func humanSince(t time.Time) string {

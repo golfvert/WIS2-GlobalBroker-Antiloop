@@ -481,9 +481,16 @@ func main() {
 			if elector.IsPrimary() {
 				role = "primary"
 			}
+			// "_pub" is Go-only (no flow equivalent): the publish broker
+			// in use, for wis2nodes. It repeats "_time"'s timestamp so a
+			// reader can tell it came from this same write: a Node-RED or
+			// older Go instance taking over the role refreshes "_time"
+			// but not "_pub", and the leftover must not be trusted.
+			now := time.Now().UnixMilli()
 			if err := rdb.HSet(ctx, "wis2gb:instances",
 				cfg.CentreID+"_"+role, cfg.Host,
-				cfg.CentreID+"_"+role+"_time", time.Now().UnixMilli(),
+				cfg.CentreID+"_"+role+"_time", now,
+				cfg.CentreID+"_"+role+"_pub", fmt.Sprintf("%d|%s", now, publisher.PrimaryBroker()),
 			).Err(); err != nil {
 				log.Printf("[%s] role audit HSET failed (non-fatal): %v", cfg.CentreID, err)
 			}
@@ -524,7 +531,7 @@ func main() {
 				return // still being actively re-asserted by whoever holds it
 			}
 			if err := rdb.HDel(ctx, "wis2gb:instances",
-				cfg.CentreID+"_secondary", secTimeField,
+				cfg.CentreID+"_secondary", secTimeField, cfg.CentreID+"_secondary_pub",
 			).Err(); err != nil {
 				log.Printf("[%s] stale-secondary cleanup HDEL failed (non-fatal): %v", cfg.CentreID, err)
 			} else {
