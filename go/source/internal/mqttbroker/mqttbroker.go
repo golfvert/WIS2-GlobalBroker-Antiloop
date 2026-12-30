@@ -605,6 +605,18 @@ func (p *Publisher) AnyConnected() bool {
 	return false
 }
 
+// PrimaryBroker returns the host:port, as configured, of the broker the
+// first publish target (MQTT_PUB_BROKER) is connected to right now —
+// with a member list, the member in use — or "none" when disconnected.
+func (p *Publisher) PrimaryBroker() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.clients) == 0 || !p.clients[0].isConnected() {
+		return "none"
+	}
+	return p.clients[0].members.currentHost()
+}
+
 func (p *Publisher) Close() {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -616,7 +628,8 @@ func (p *Publisher) Close() {
 // --- internal single-client wrapper ---
 
 type client struct {
-	mc mqtt.Client
+	mc      mqtt.Client
+	members *memberSelector
 }
 
 // BuildClientID reproduces the flow's own broker.clientid computation
@@ -671,17 +684,27 @@ func newClient(clientIDSuffix, clientID string, target config.MQTTTarget, onStat
 		keepalive = 60 * time.Second
 	}
 
-	brokerURL := normalizeBrokerURL(target.URL)
-	if brokerURL != target.URL {
-		log.Printf("mqtt [%s] %s has no port, defaulting to %s", clientIDSuffix, target.URL, brokerURL)
+	urls := target.Members
+	if len(urls) == 0 {
+		urls = []string{target.URL}
 	}
+	brokerURLs := make([]string, 0, len(urls))
+	for _, u := range urls {
+		n := normalizeBrokerURL(u)
+		if n != u {
+			log.Printf("mqtt [%s] %s has no port, defaulting to %s", clientIDSuffix, u, n)
+		}
+		brokerURLs = append(brokerURLs, n)
+	}
+	members := newMemberSelector(brokerURLs)
+	brokerURL := brokerURLs[0] // all members share TLS or no TLS, so any one gives the scheme
 
 	opts := mqtt.NewClientOptions().
-		AddBroker(brokerURL).
 		SetClientID(clientID).
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
 		SetKeepAlive(keepalive)
+	members.configure(opts, clientIDSuffix)
 
 	// TLS certificate verification (see config.MQTTTarget.VerifyCert's
 	// doc comment) and TLS12Force (see its own doc comment — a Go-only
@@ -726,7 +749,7 @@ func newClient(clientIDSuffix, clientID string, target config.MQTTTarget, onStat
 	}
 
 	opts.SetOnConnectHandler(func(mc mqtt.Client) {
-		log.Printf("mqtt [%s] connected to %s", clientIDSuffix, brokerURL)
+		log.Printf("mqtt [%s] connected to %s", clientIDSuffix, members.markConnected())
 		if onConnect != nil {
 			onConnect(mc)
 		}
@@ -735,7 +758,7 @@ func newClient(clientIDSuffix, clientID string, target config.MQTTTarget, onStat
 		}
 	}).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
-			log.Printf("mqtt [%s] disconnected from %s: %v", clientIDSuffix, brokerURL, err)
+			log.Printf("mqtt [%s] disconnected from %s: %v", clientIDSuffix, members.lastConnected(), err)
 			if onState != nil {
 				onState(ConnState{Connected: false})
 			}
@@ -748,11 +771,11 @@ func newClient(clientIDSuffix, clientID string, target config.MQTTTarget, onStat
 		opts.SetPassword(target.Password)
 	}
 
-	c := &client{mc: mqtt.NewClient(opts)}
-	log.Printf("mqtt [%s] connecting to %s", clientIDSuffix, brokerURL)
+	c := &client{mc: mqtt.NewClient(opts), members: members}
+	log.Printf("mqtt [%s] connecting to %s", clientIDSuffix, members)
 	go func() {
 		if token := c.mc.Connect(); token.Wait() && token.Error() != nil {
-			log.Printf("mqtt [%s] connect to %s failed: %v", clientIDSuffix, brokerURL, token.Error())
+			log.Printf("mqtt [%s] connect to %s failed: %v", clientIDSuffix, members, token.Error())
 			if onState != nil {
 				onState(ConnState{Connected: false})
 			}

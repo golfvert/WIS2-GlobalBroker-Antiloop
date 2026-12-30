@@ -23,6 +23,20 @@ why the two implementations deliberately diverge.
 
 ## Go releases (`antiloop-<version>`)
 
+### Unreleased
+
+- `MQTT_PUB_BROKER` accepts a comma-separated list of the members of one
+  MQTT cluster, to publish without a load balancer. One random member is
+  used at a time; on connection loss it is retried first, then the other
+  members in random order. A list also uses shorter timings (connect
+  timeout 5s, startup retry 5s, maximum reconnect delay 30s). A single
+  URL behaves as before. `MQTT_PUB_BROKER_2..5` remain single-URL fan-out
+  targets; a list there is a startup error. Go-only for now: the
+  Node-RED flow still expects a single URL.
+- The once-a-minute `alive:` log line ends with `pub=<host:port>`, the
+  `MQTT_PUB_BROKER` broker in use, or `pub=none` when disconnected.
+- `common.env.example`: `MQTT_PUB_KEEPALIVE` lowered from 300 to 30.
+
 ### 2026.10.1 — 2026-10-30
 
 - WME validation-failure events now carry the original topic as

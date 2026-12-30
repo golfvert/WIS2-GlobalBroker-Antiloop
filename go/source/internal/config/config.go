@@ -14,6 +14,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -29,7 +30,15 @@ import (
 // unsuffixed variable each. See the MQTTPubTargets construction loop
 // in Load() for how this is wired.
 type MQTTTarget struct {
-	URL       string
+	URL string
+	// Members lists every cluster member of this target, any ONE of
+	// which is used at a time (OR), unlike the separate
+	// MQTT_PUB_BROKER_2..5 targets, which all receive every message
+	// (AND). Only set when MQTT_PUB_BROKER holds a comma-separated
+	// list; nil means a single broker, URL. When set, URL is the first
+	// entry as configured. See mqttbroker's memberSelector for how a
+	// member is chosen.
+	Members   []string
 	Username  string
 	Password  string
 	Keepalive time.Duration
@@ -407,8 +416,23 @@ func Load() (*Config, error) {
 		if url == "" {
 			continue
 		}
+		var members []string
+		if strings.Contains(url, ",") {
+			if sfx != "" {
+				return nil, fmt.Errorf("MQTT_PUB_BROKER%s must be a single URL: only MQTT_PUB_BROKER accepts a comma-separated list of cluster members", sfx)
+			}
+			var err error
+			if members, err = parseMembers(url); err != nil {
+				return nil, fmt.Errorf("MQTT_PUB_BROKER: %w", err)
+			}
+			url = members[0]
+			if len(members) == 1 {
+				members = nil // e.g. a trailing comma: an ordinary single broker
+			}
+		}
 		c.MQTTPubTargets = append(c.MQTTPubTargets, MQTTTarget{
 			URL:       url,
+			Members:   members,
 			Username:  username,
 			Password:  password,
 			Keepalive: keepalive,
@@ -582,4 +606,40 @@ func getenvBool(key string, def bool) bool {
 		return def
 	}
 	return b
+}
+
+// parseMembers splits a comma-separated MQTT_PUB_BROKER list. Every
+// entry must be a full URL, and all must agree on TLS or no TLS, since
+// one tls.Config is shared by the whole list.
+func parseMembers(list string) ([]string, error) {
+	var members []string
+	var firstTLS bool
+	for _, m := range strings.Split(list, ",") {
+		if m = strings.TrimSpace(m); m == "" {
+			continue
+		}
+		u, err := url.Parse(m)
+		if err != nil || u.Scheme == "" || u.Hostname() == "" {
+			// The entry itself is left out: it could embed credentials.
+			return nil, fmt.Errorf("entry %d of the list is not a valid broker URL", len(members)+1)
+		}
+		isTLS := false
+		switch u.Scheme {
+		case "mqtt", "tcp", "ws":
+		case "mqtts", "ssl", "tcps", "wss":
+			isTLS = true
+		default:
+			return nil, fmt.Errorf("entry %d of the list has unsupported scheme %q", len(members)+1, u.Scheme)
+		}
+		if len(members) == 0 {
+			firstTLS = isTLS
+		} else if isTLS != firstTLS {
+			return nil, fmt.Errorf("the list mixes TLS and non-TLS URLs")
+		}
+		members = append(members, m)
+	}
+	if len(members) == 0 {
+		return nil, fmt.Errorf("the list contains no broker URL")
+	}
+	return members, nil
 }
