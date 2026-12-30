@@ -23,7 +23,7 @@ why the two implementations deliberately diverge.
 
 ## Go releases (`antiloop-<version>`)
 
-### Unreleased
+### 2026.12.1 — 2026-12-30
 
 - `MQTT_PUB_BROKER` accepts a comma-separated list of the members of one
   MQTT cluster, to publish without a load balancer. One random member is
