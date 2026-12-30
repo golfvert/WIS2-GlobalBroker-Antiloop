@@ -23,6 +23,13 @@ why the two implementations deliberately diverge.
 
 ## Go releases (`antiloop-<version>`)
 
+### 2026.12.2 — 2026-12-30
+
+- `wis2nodes` has new PRIMARY PUB BROKER and SECONDARY PUB BROKER
+  columns: the broker each instance is connected to, `none` if disconnected, `-` if unknown (Node-RED or an
+  older Go instance). antiloop writes it to `wis2gb:instances` as
+  `<centre_id>_<role>_pub`.
+
 ### 2026.12.1 — 2026-12-30
 
 - `MQTT_PUB_BROKER` accepts a comma-separated list of the members of one
@@ -35,10 +42,6 @@ why the two implementations deliberately diverge.
   Node-RED flow still expects a single URL.
 - The once-a-minute `alive:` log line ends with `pub=<host:port>`, the
   `MQTT_PUB_BROKER` broker in use, or `pub=none` when disconnected.
-- `wis2nodes` has new PRIMARY PUB BROKER and SECONDARY PUB BROKER
-  columns: the broker each instance is connected to, `none` if disconnected, `-` if unknown (Node-RED or an
-  older Go instance). antiloop writes it to `wis2gb:instances` as
-  `<centre_id>_<role>_pub`.
 - `common.env.example`: `MQTT_PUB_KEEPALIVE` lowered from 300 to 30.
 
 ### 2026.10.1 — 2026-10-30
