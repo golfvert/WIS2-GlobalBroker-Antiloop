@@ -23,6 +23,12 @@ why the two implementations deliberately diverge.
 
 ## Go releases (`antiloop-<version>`)
 
+### 2027.1.1 — 2027-01-02
+
+- ws/wss connections send `User-Agent: wis2-GB-Antiloop` instead of Go's
+  default `Go-http-client/1.1`, which the firewall in front of pa-imhpa
+  blocks as a bot (`websocket: bad handshake`, status 200).
+
 ### 2026.12.2 — 2026-12-30
 
 - `wis2nodes` has new PRIMARY PUB BROKER and SECONDARY PUB BROKER
