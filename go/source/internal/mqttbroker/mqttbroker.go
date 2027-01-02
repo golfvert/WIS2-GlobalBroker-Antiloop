@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -23,6 +24,12 @@ import (
 	"antiloop/internal/config"
 	"antiloop/internal/gate"
 )
+
+// userAgent is sent in the ws/wss upgrade request. Go's default,
+// "Go-http-client/1.1", is treated as a bot by some web application
+// firewalls: pa-imhpa's F5 answers it with a 200 JavaScript challenge
+// page instead of 101, which paho reports as "bad handshake".
+const userAgent = "wis2-GB-Antiloop"
 
 // keyLogFileOnce/keyLogWriter back keyLogFile below — a process-wide
 // singleton so every TLS connection this process makes (subscriber,
@@ -703,7 +710,8 @@ func newClient(clientIDSuffix, clientID string, target config.MQTTTarget, onStat
 		SetClientID(clientID).
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
-		SetKeepAlive(keepalive)
+		SetKeepAlive(keepalive).
+		SetHTTPHeaders(http.Header{"User-Agent": {userAgent}}) // ws/wss only
 	members.configure(opts, clientIDSuffix)
 
 	// TLS certificate verification (see config.MQTTTarget.VerifyCert's
